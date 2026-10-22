@@ -1663,8 +1663,16 @@ struct ImGuiTestContextUiContextBackup
 // FIXME: Work toward simplifying this function?
 void ImGuiTestEngine_RunTest(ImGuiTestEngine* engine, ImGuiTestContext* parent_ctx, ImGuiTest* test, ImGuiTestRunFlags run_flags)
 {
-    ImGuiTestContext stack_ctx;
-    ImGuiCaptureArgs stack_capture_args;
+    // The test context and its capture args are on the heap, not on the coroutine's stack: the main thread writes
+    // into them while the coroutine is suspended (frame count, running time, captured image size), and a coroutine
+    // implementation may save and restore its stack at each switch (e.g. WebAssembly stack switching), losing them.
+    // Deleted on every return, including those of the IM_CHECK macros, in the order of the former stack variables.
+    struct OwnedContext
+    {
+        ImGuiTestContext* Ctx = nullptr;
+        ImGuiCaptureArgs* CaptureArgs = nullptr;
+        ~OwnedContext() { IM_DELETE(CaptureArgs); IM_DELETE(Ctx); }
+    } owned;
     ImGuiTestContext* ctx;
 
     if (run_flags & ImGuiTestRunFlags_ShareTestContext)
@@ -1676,11 +1684,11 @@ void ImGuiTestEngine_RunTest(ImGuiTestEngine* engine, ImGuiTestContext* parent_c
     else
     {
         // Create a test context
-        ctx = &stack_ctx;
+        ctx = owned.Ctx = IM_NEW(ImGuiTestContext)();
         ctx->Engine = engine;
         ctx->EngineIO = &engine->IO;
         ctx->Inputs = &engine->Inputs;
-        ctx->CaptureArgs = &stack_capture_args;
+        ctx->CaptureArgs = owned.CaptureArgs = IM_NEW(ImGuiCaptureArgs)();
         ctx->UserVars = nullptr;
         ctx->PerfStressAmount = engine->IO.PerfStressAmount;
 #ifdef IMGUI_HAS_DOCK
@@ -2018,7 +2026,7 @@ void ImGuiTestEngine_RunTest(ImGuiTestEngine* engine, ImGuiTestContext* parent_c
         }
     }
 
-    // 'ctx' at this point is either a local variable or shared with parent.
+    // 'ctx' at this point is either owned by this function or shared with parent.
     //ctx->Test = nullptr;
     //ctx->TestOutput = nullptr;
     //ctx->CaptureArgs = nullptr;
